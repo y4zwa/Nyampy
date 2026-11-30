@@ -28,6 +28,14 @@ class WarpGeneratorTest {
         i1 = WarpClient.DEFAULT_I1,
     )
 
+    private val secondAccount = account.copy(
+        privateKey = "c2Vjb25kLXByaXZhdGUta2V5LTMyLWJ5dGVzLS0tLS0tLS0=",
+        publicKey = "c2Vjb25kLXB1YmxpYy1rZXktMzItYnl0ZXMtLS0tLS0tLS0=",
+        peerPublicKey = "c2Vjb25kLXBlZXItcHVibGljLWtleS0tLS0tLS0tLS0tLS0tLS0=",
+        ipv4 = "172.16.0.3",
+        ipv6 = "2606:4700:110:8a18:40cc:d39f:8bdf:d66d",
+    )
+
     @Test
     fun `a row per endpoint, one device behind them all`() {
         val profiles = WarpGenerator.build(account)
@@ -47,8 +55,39 @@ class WarpGeneratorTest {
     }
 
     @Test
+    fun `a pool of devices is spread over the endpoints round-robin`() {
+        val profiles = WarpGenerator.build(listOf(account, secondAccount))
+        assertEquals(WarpGenerator.ENDPOINTS.size, profiles.size)
+        assertEquals(account.privateKey, profiles[0].wgSecretKey)
+        assertEquals(secondAccount.privateKey, profiles[1].wgSecretKey)
+        assertEquals(account.privateKey, profiles[2].wgSecretKey)
+        assertEquals(setOf(account.privateKey, secondAccount.privateKey), profiles.map { it.wgSecretKey }.toSet())
+        assertEquals(profiles.size, profiles.map { it.computeLinkKey() }.distinct().size)
+    }
+
+    @Test
+    fun `four accounts get three endpoints each`() {
+        val accounts = (1..4).map { index ->
+            account.copy(
+                privateKey = "key-$index",
+                publicKey = "pub-$index",
+                peerPublicKey = "peer-$index",
+                ipv4 = "172.16.0.${index + 1}",
+                ipv6 = "2606:4700:110::${index + 1}",
+            )
+        }
+        val profiles = WarpGenerator.build(accounts)
+
+        assertEquals(12, WarpGenerator.ENDPOINTS.size)
+        assertEquals(12, profiles.size)
+        accounts.forEach { expected ->
+            assertEquals(3, profiles.count { it.wgSecretKey == expected.privateKey })
+        }
+    }
+
+    @Test
     fun `the writer hands the core both families and the junk`() {
-        val profile = WarpGenerator.build(account).first { it.server == "162.159.192.1" }
+        val profile = WarpGenerator.build(account).first { it.server == "188.114.97.1" }
         val yaml = ClashConfig.buildFull(
             profile, RoutingMode.GLOBAL,
             localProxy = LocalProxy(7899, "nyampy", "test"),
@@ -117,5 +156,26 @@ class WarpGeneratorTest {
         assertEquals(account, store.load())
         store.clear()
         assertEquals(null, store.load())
+    }
+
+    @Test
+    fun `the account pool round-trips and reads the old single-object file`() {
+        val file = File(System.getProperty("java.io.tmpdir"), "nyampy-warp-pool-test.json")
+        file.delete()
+        val store = WarpAccountStore(file)
+        store.saveAll(listOf(account, secondAccount))
+        assertEquals(listOf(account, secondAccount), store.loadAll())
+
+        file.writeText(
+            """
+            {"private_key":"old-priv","public_key":"old-pub","peer_public_key":"old-peer",
+             "ipv4":"172.16.0.2","ipv6":"","jc":5,"jmin":20,"jmax":60,"i1":"old"}
+            """.trimIndent(),
+        )
+        val legacy = store.loadAll().single()
+        assertEquals("old-priv", legacy.privateKey)
+        assertEquals("old-peer", legacy.peerPublicKey)
+        store.clear()
+        assertTrue(store.loadAll().isEmpty())
     }
 }

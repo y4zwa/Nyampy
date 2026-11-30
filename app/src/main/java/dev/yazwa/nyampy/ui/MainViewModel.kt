@@ -72,14 +72,17 @@ import dev.yazwa.nyampy.sub.UpdatePrefs
 import dev.yazwa.nyampy.sub.UpdateRelease
 import dev.yazwa.nyampy.db.ProfileEntity
 import dev.yazwa.nyampy.db.ProfileType
+import dev.yazwa.nyampy.db.LEGACY_DIRECT_SUBSCRIPTION_ID
 import dev.yazwa.nyampy.db.STANDALONE_SUBSCRIPTION_ID
 import dev.yazwa.nyampy.db.WARP_SUBSCRIPTION_ID
 import dev.yazwa.nyampy.db.SubscriptionEntity
 import dev.yazwa.nyampy.db.balancerMemberKeys
 import dev.yazwa.nyampy.sub.SubscriptionRepository
+import dev.yazwa.nyampy.sub.WarpProbePolicy
 import dev.yazwa.nyampy.mihomo.ClashConfig
 import dev.yazwa.nyampy.mihomo.LocalProxy
 import dev.yazwa.nyampy.mihomo.RoutingMode
+import java.util.concurrent.ConcurrentHashMap
 
 /** Home screen extras: everything besides the tunnel status itself. */
 data class HomeUiState(
@@ -258,11 +261,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             UpdatePrefs.clearDownloaded(app)
             return
         }
-        val downloaded = UpdatePrefs.downloadedTag(app)
-            ?.takeIf { it == release.tag }
-            ?.let { UpdatePrefs.apkFile(app, it) }
-            ?.takeIf { it.isFile }
-        val partialIsThere = UpdateCheck.partialOf(UpdatePrefs.apkFile(app, release.tag)).isFile
+        val target = UpdatePrefs.apkFile(app, release.tag)
+        val downloaded = UpdateCheck.completedFile(release, target)
+        if (downloaded != null && UpdatePrefs.downloadedTag(app) != release.tag) {
+            // The file was already renamed into place when the process died; the tag
+            // is the only part of the hand-off that was lost.
+            UpdatePrefs.markDownloaded(app, release.tag)
+        } else if (downloaded == null && UpdatePrefs.downloadedTag(app) == release.tag) {
+            // A tag without its complete file would send the installer to a broken APK.
+            UpdatePrefs.clearDownloaded(app)
+        }
+        val partialIsThere = UpdateCheck.partialOf(target).isFile
         // A process death takes the download's job with it; a shade line for a stream
         // nobody runs anymore goes with it too.
         if (downloaded == null && !_update.value.downloading && !_update.value.paused) {
@@ -454,6 +463,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pingNetworkLost = false
     private val pingSemaphore = Semaphore(TunnelClient.MAX_PARALLEL_DELAY_TESTS)
     private val regularPingSemaphore = Semaphore(REGULAR_PING_CONCURRENCY)
+
+    /**
+     * One permit per WARP device key. Rows on different devices may be measured at once;
+     * rows sharing a device wait for each other, because Cloudflare treats a second
+     * handshake with the same key as the same peer and the two steal each other's session.
+     */
+    private val warpAccountSemaphores = ConcurrentHashMap<String, Semaphore>()
 
     init {
         // The app filter lives outside the config — it rides the TUN interface itself —
@@ -683,6 +699,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         reparseAfterUpgrade()
+        cleanupLegacyDirectGroup()
     }
 
     /**
@@ -1004,6 +1021,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * The abandoned direct-bypass build left its anchor row in the database, so the
+     * stable app kept showing a second «Напрямую». Clear any session that still points
+     * at it and remove the group, its SOCKS row and the sidecar state once.
+     */
+    private fun cleanupLegacyDirectGroup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            configurationMutex.withLock {
+                invalidateConfiguration(subscriptionId = LEGACY_DIRECT_SUBSCRIPTION_ID)
+                val removed = repository.removeLegacyDirectGroup()
+                if (removed && connection.value.selectedSubscriptionId == LEGACY_DIRECT_SUBSCRIPTION_ID) {
+                    ConnectionStore.update(app) {
+                        it.copy(selectedSubscriptionId = null, selectedProfileId = null)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Deletes one loose config — the row's own long press asks for it. The pick clears
      * with the row if it pointed there; the rest of the group stands.
      */
@@ -1247,14 +1283,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun measureServerDelay(profile: ProfileEntity, testUrl: String): Long? =
         pingSemaphore.withPermit {
-            withContext(Dispatchers.IO) {
-                try {
-                    tunnelClient.measureDelay(ClashConfig.buildTest(profile), testUrl)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
+            val gate = WarpProbePolicy.accountKey(profile)
+                ?.let { key -> warpAccountSemaphores.computeIfAbsent(key) { Semaphore(1) } }
+            if (gate != null) {
+                gate.withPermit { measureServerDelayOnce(profile, testUrl) }
+            } else {
+                measureServerDelayOnce(profile, testUrl)
+            }
+        }
+
+    private suspend fun measureServerDelayOnce(profile: ProfileEntity, testUrl: String): Long? {
+        val first = probeOnce(profile, testUrl, WarpProbePolicy.timeoutMillis(profile))
+        if (first != null || !WarpProbePolicy.shouldRetry(profile)) return first
+        return probeOnce(profile, testUrl, WarpProbePolicy.RETRY_TIMEOUT_MILLIS)
+    }
+
+    private suspend fun probeOnce(profile: ProfileEntity, testUrl: String, timeoutMillis: Long): Long? =
+        withContext(Dispatchers.IO) {
+            try {
+                tunnelClient.measureDelay(
+                    ClashConfig.buildTest(profile),
+                    testUrl,
+                    timeoutMillis,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
         }
 

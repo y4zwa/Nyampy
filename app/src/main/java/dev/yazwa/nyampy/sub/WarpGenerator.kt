@@ -23,9 +23,7 @@ object WarpGenerator {
 
     internal val ENDPOINTS = listOf(
         Endpoint("engage.cloudflareclient.com", 2408),
-        Endpoint("162.159.192.1", 2408),
         Endpoint("162.159.195.1", 2408),
-        Endpoint("188.114.96.1", 2408),
         Endpoint("188.114.97.1", 500),
         Endpoint("188.114.98.1", 4500),
         Endpoint("188.114.99.1", 1701),
@@ -46,13 +44,23 @@ object WarpGenerator {
     /** A quarter-hour of idle traffic keeps the mapping alive across CGNAT. */
     private const val KEEPALIVE = 25
 
-    internal fun build(account: WarpAccount, endpoints: List<Endpoint> = ENDPOINTS): List<ProfileEntity> {
-        val extras = buildJsonObject {
-            if (account.ipv6.isNotBlank()) put("ipv6", JsonPrimitive(account.ipv6))
-            put("dns", JsonArray(DNS.map(::JsonPrimitive)))
-        }.toString()
-        val amnezia = amnezia(account).toString()
-        return endpoints.map { endpoint ->
+    internal fun build(account: WarpAccount, endpoints: List<Endpoint> = ENDPOINTS): List<ProfileEntity> =
+        build(listOf(account), endpoints)
+
+    /**
+     * One row per endpoint, the accounts assigned round-robin. Every row carries its
+     * account's own private/peer key and addresses; Cloudflare keys a WARP session by
+     * that key, so rows on different accounts can be probed at the same time without
+     * stealing each other's session.
+     */
+    internal fun build(accounts: List<WarpAccount>, endpoints: List<Endpoint> = ENDPOINTS): List<ProfileEntity> {
+        require(accounts.isNotEmpty()) { "WARP needs at least one account" }
+        return endpoints.mapIndexed { index, endpoint ->
+            val account = accounts[index % accounts.size]
+            val extras = buildJsonObject {
+                if (account.ipv6.isNotBlank()) put("ipv6", JsonPrimitive(account.ipv6))
+                put("dns", JsonArray(DNS.map(::JsonPrimitive)))
+            }.toString()
             ProfileEntity(
                 id = "",
                 subscriptionId = null,
@@ -66,7 +74,7 @@ object WarpGenerator {
                 wgLocalAddress = account.ipv4,
                 wgMtu = MTU,
                 wgKeepalive = KEEPALIVE,
-                wgAmnezia = amnezia,
+                wgAmnezia = amnezia(account).toString(),
                 extraOptions = extras,
             )
         }

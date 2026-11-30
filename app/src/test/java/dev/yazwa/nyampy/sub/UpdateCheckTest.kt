@@ -1,13 +1,18 @@
 package dev.yazwa.nyampy.sub
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import kotlinx.coroutines.runBlocking
 
 /**
  * The update checker's pure half: the version triplet in its dress (a tag's "v", a
@@ -17,6 +22,16 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class UpdateCheckTest {
+    @get:Rule
+    val temporary = TemporaryFolder()
+
+    private val release = UpdateRelease(
+        tag = "v1.0.26",
+        version = AppVersion(1, 0, 26),
+        apkUrl = "https://example/Nyampy-1.0.26.apk",
+        apkSize = 4,
+    )
+
     /** A latest-release payload, cut to the fields the checker reads. */
     private val payload = """
         {
@@ -78,5 +93,49 @@ class UpdateCheckTest {
         assertNull(UpdateCheck.parseLatest("""{"assets":[{"name":"Nyampy-x-release-arm64-v8a.apk"}]}""", listOf("arm64-v8a")))
         // And a tag that is not a version cannot outrank anything.
         assertNull(UpdateCheck.parseLatest("""{"tag_name":"milestone-3","assets":[]}""", listOf("arm64-v8a")))
+    }
+
+    @Test
+    fun `a finished partial is finalized without a second download`() = runBlocking {
+        val target = File(temporary.root, "Nyampy-v1.0.26.apk")
+        val partial = UpdateCheck.partialOf(target)
+        partial.writeBytes(byteArrayOf(1, 2, 3, 4))
+
+        // An update check must leave the partial to the download that owns it.
+        assertNull(UpdateCheck.completedFile(release, target))
+
+        val result = UpdateCheck.download(release, target, tunnelUp = { false }, onProgress = {})
+
+        assertSame(target, result)
+        assertTrue(target.isFile)
+        assertEquals(4L, target.length())
+        assertFalse(partial.exists())
+    }
+
+    @Test
+    fun `download returns an already finished file before opening a connection`() = runBlocking {
+        val target = File(temporary.root, "Nyampy-v1.0.26.apk")
+        target.writeBytes(byteArrayOf(1, 2, 3, 4))
+
+        val result = UpdateCheck.download(release, target, tunnelUp = { false }, onProgress = {})
+
+        assertSame(target, result)
+    }
+
+    @Test
+    fun `a file of the wrong size is not called complete`() {
+        val target = File(temporary.root, "Nyampy-v1.0.26.apk")
+        target.writeBytes(byteArrayOf(1, 2, 3))
+
+        assertNull(UpdateCheck.completedFile(release, target))
+    }
+
+    @Test
+    fun `a range answer names the first byte it carries`() {
+        assertEquals(100L, UpdateCheck.contentRangeStart("bytes 100-199/1000"))
+        assertEquals(0L, UpdateCheck.contentRangeStart("BYTES 0-3/4"))
+        assertNull(UpdateCheck.contentRangeStart(null))
+        assertNull(UpdateCheck.contentRangeStart("bytes */1000"))
+        assertNull(UpdateCheck.contentRangeStart("items 10-19/100"))
     }
 }

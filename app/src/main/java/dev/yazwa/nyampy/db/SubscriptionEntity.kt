@@ -18,6 +18,13 @@ const val STANDALONE_SUBSCRIPTION_ID = "standalone"
 const val WARP_SUBSCRIPTION_ID = "warp"
 
 /**
+ * The anchor id of the direct-bypass group from the abandoned 2026-11-28 experiment.
+ * This build never creates it; it is recognized only so its leftover row and profiles
+ * can be removed from installs that tried that branch.
+ */
+const val LEGACY_DIRECT_SUBSCRIPTION_ID = "direct"
+
+/**
  * One subscription: a URL whose body is a set of server links, plus the metadata panels
  * attach via response headers — traffic counters and expiry from `subscription-userinfo`,
  * the display name from `profile-title`/`content-disposition`, the refresh hint from

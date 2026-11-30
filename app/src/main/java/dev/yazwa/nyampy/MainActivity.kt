@@ -46,12 +46,18 @@ class MainActivity : ControllerActivity() {
     companion object {
         /** The update notification's tap: hand the downloaded APK to the installer. */
         const val EXTRA_INSTALL_UPDATE = "install_update"
+
+        /** Whether this instance already answered that tap; survives a recreation. */
+        private const val KEY_INSTALL_REQUEST_HANDLED = "install_request_handled"
     }
+
+    private var installRequestHandled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         pendingSubscription = savedInstanceState?.getString("pending_subscription")
+        installRequestHandled = savedInstanceState?.getBoolean(KEY_INSTALL_REQUEST_HANDLED, false) ?: false
         if (savedInstanceState == null) receiveSubscription(intent)
         setContent {
             val viewModel: MainViewModel = viewModel()
@@ -153,20 +159,26 @@ class MainActivity : ControllerActivity() {
             }
         }
         // The update notification's tap on a cold start: the request rides the launching
-        // intent, and the view model reads the downloaded file from its store.
-        handleInstallRequest(intent)
+        // intent, and the view model reads the downloaded file from its store. A
+        // recreation on rotation must not launch the installer again, so only a fresh
+        // instance answers it.
+        if (!installRequestHandled) handleInstallRequest(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (!importingSubscription) receiveSubscription(intent)
+        installRequestHandled = false
         handleInstallRequest(intent)
     }
 
     /** The update notification's tap: re-held by the live instance when one exists. */
     private fun handleInstallRequest(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_INSTALL_UPDATE, false) != true) return
+        installRequestHandled = true
+        // The intent is re-delivered on recreation: the extra must not survive it.
+        intent.removeExtra(EXTRA_INSTALL_UPDATE)
         ViewModelProvider(this)[MainViewModel::class.java].installUpdate()
     }
 
@@ -179,6 +191,7 @@ class MainActivity : ControllerActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         if (!importingSubscription) outState.putString("pending_subscription", pendingSubscription)
+        outState.putBoolean(KEY_INSTALL_REQUEST_HANDLED, installRequestHandled)
         super.onSaveInstanceState(outState)
     }
 

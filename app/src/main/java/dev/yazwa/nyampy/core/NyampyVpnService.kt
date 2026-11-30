@@ -241,11 +241,15 @@ class NyampyVpnService : VpnService() {
 
         override fun trafficBytes(): LongArray = MihomoCore.trafficBytes()
 
-        override fun measureDelay(configJson: String?, testUrl: String?, result: IDelayResult?) {
+        override fun measureDelay(configJson: String?, testUrl: String?, timeoutMillis: Long, result: IDelayResult?) {
             if (result == null) return
             try {
                 delayWorker.execute {
-                    val delay = MihomoCore.measureOutboundDelay(configJson.orEmpty(), testUrl.orEmpty())
+                    val delay = MihomoCore.measureOutboundDelay(
+                        configJson.orEmpty(),
+                        testUrl.orEmpty(),
+                        timeoutMillis,
+                    )
                     reportDelay(result, delay)
                 }
             } catch (_: RejectedExecutionException) {

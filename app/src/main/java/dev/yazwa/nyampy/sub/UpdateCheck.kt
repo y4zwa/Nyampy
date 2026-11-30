@@ -8,6 +8,8 @@ import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -134,9 +136,9 @@ object UpdateCheck {
                     try {
                         response.use {
                             if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
-                            val bytes = it.body?.byteStream()?.use { stream ->
+                            val bytes = it.body.byteStream().use { stream ->
                                 readNBytes(stream, MAX_BODY_BYTES)
-                            } ?: throw IOException("Empty release body")
+                            }
                             if (continuation.isActive) continuation.resume(bytes.toString(Charsets.UTF_8))
                         }
                     } catch (failure: Exception) {
@@ -198,6 +200,27 @@ object UpdateCheck {
         tunnelUp: () -> Boolean,
         localProxy: () -> LocalProxy? = { null },
         onProgress: (percent: Int) -> Unit,
+    ): File {
+        // A complete file from an earlier run needs no network at all: the APK is
+        // renamed on arrival, but the "downloaded" tag is written after that, so a
+        // process death in between used to make the next attempt download it again.
+        completedFile(release, target)?.let {
+            onProgress(100)
+            return it
+        }
+        completedPartial(release, target)?.let {
+            onProgress(100)
+            return it
+        }
+        return downloadFromNetwork(release, target, tunnelUp, localProxy, onProgress)
+    }
+
+    private suspend fun downloadFromNetwork(
+        release: UpdateRelease,
+        target: File,
+        tunnelUp: () -> Boolean,
+        localProxy: () -> LocalProxy?,
+        onProgress: (percent: Int) -> Unit,
     ): File = suspendCancellableCoroutine { continuation ->
         target.parentFile?.mkdirs()
         val temp = partialOf(target)
@@ -228,13 +251,21 @@ object UpdateCheck {
                         // one ignoring it starts the story over, and the fresh stream must
                         // not land on top of the old half.
                         val resuming = resumeFrom > 0L && it.code == 206
-                        val bodyLength = it.body?.contentLength() ?: -1L
+                        if (resuming && contentRangeStart(it.header("Content-Range")) != resumeFrom) {
+                            // Some CDNs answer a Range request with a different range.
+                            // Appending that body to our partial would produce a file
+                            // with the right size and the wrong bytes, which the system
+                            // installer only discovers at the very end.
+                            temp.delete()
+                            throw IOException("Unexpected Content-Range")
+                        }
+                        val bodyLength = it.body.contentLength()
                         val total = when {
                             resuming && bodyLength >= 0 -> resumeFrom + bodyLength
                             bodyLength >= 0 -> bodyLength
                             else -> release.apkSize
                         }
-                        val input = it.body?.byteStream() ?: throw IOException("Empty APK body")
+                        val input = it.body.byteStream()
                         java.io.FileOutputStream(temp, resuming).use { output ->
                             val buffer = ByteArray(64 * 1024)
                             var copied = if (resuming) resumeFrom else 0L
@@ -248,7 +279,11 @@ object UpdateCheck {
                             }
                             if (copied == 0L) throw IOException("Empty APK body")
                         }
-                        if (!temp.renameTo(target)) throw IOException("Could not finalize the APK")
+                        if (release.apkSize > 0 && temp.length() != release.apkSize) {
+                            if (temp.length() > release.apkSize) temp.delete()
+                            throw IOException("Incomplete APK: ${temp.length()} of ${release.apkSize} bytes")
+                        }
+                        finishDownload(temp, target)
                     }
                     if (continuation.isActive) continuation.resume(target)
                 } catch (failure: Exception) {
@@ -257,6 +292,45 @@ object UpdateCheck {
             }
         })
     }
+
+    /**
+     * The complete APK for [release] already at [target]. A download still running owns
+     * its `.part`; only [download] finalizes a complete partial, so a concurrent update
+     * check cannot move the file out from under that download.
+     */
+    fun completedFile(release: UpdateRelease, target: File): File? =
+        target.takeIf { complete(it, release) }
+
+    /** The complete `.part` a process death left behind, moved into [target]. */
+    private fun completedPartial(release: UpdateRelease, target: File): File? {
+        val temp = partialOf(target)
+        if (!complete(temp, release)) return null
+        return runCatching {
+            finishDownload(temp, target)
+            target
+        }.getOrNull()
+    }
+
+    private fun complete(file: File, release: UpdateRelease): Boolean =
+        file.isFile && file.length() > 0 &&
+            (release.apkSize <= 0 || file.length() == release.apkSize)
+
+    private fun finishDownload(temp: File, target: File) {
+        target.parentFile?.mkdirs()
+        runCatching {
+            Files.move(temp.toPath(), target.toPath(), REPLACE_EXISTING)
+        }.getOrElse {
+            if (!temp.renameTo(target)) throw IOException("Could not finalize the APK")
+        }
+    }
+
+    /** The first byte a 206 answer names in Content-Range, or null when it is malformed. */
+    internal fun contentRangeStart(value: String?): Long? {
+        val match = CONTENT_RANGE.matchEntire(value?.trim().orEmpty()) ?: return null
+        return match.groupValues[1].toLongOrNull()
+    }
+
+    private val CONTENT_RANGE = Regex("""bytes\s+(\d+)-\d+/(?:\d+|\*)""", RegexOption.IGNORE_CASE)
 
     /** The half-written download a pause or a failure left beside [target]. */
     fun partialOf(target: File): File = File(target.parentFile, target.name + ".part")
@@ -269,6 +343,7 @@ object UpdateCheck {
     /** How far the partial beside [target] runs, in whole percents of [release]. */
     fun partialPercent(release: UpdateRelease, target: File): Int {
         if (release.apkSize <= 0) return 0
+        if (target.isFile && target.length() == release.apkSize) return 100
         val have = partialOf(target).takeIf { it.isFile }?.length() ?: 0L
         return ((have * 100) / release.apkSize).toInt().coerceIn(0, 99)
     }

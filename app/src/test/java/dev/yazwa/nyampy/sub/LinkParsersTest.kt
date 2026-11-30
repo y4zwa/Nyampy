@@ -3,6 +3,7 @@ package dev.yazwa.nyampy.sub
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import dev.yazwa.nyampy.db.ProfileType
 import dev.yazwa.nyampy.db.computeLinkKey
@@ -114,6 +115,21 @@ class LinkParsersTest {
         assertEquals(443, p.serverPort)
         assertEquals("20000-20100", p.portHopping)
         assertEquals("30", p.portHoppingInterval)
+    }
+
+    @Test
+    fun `tuic link options use the core's kebab-case names`() {
+        val p = LinkParsers.parse(
+            "tuic://00000000-1111-2222-3333-444444444444:pass@1.2.3.4:443" +
+                "?congestion_control=bbr&udp_relay_mode=native&disable_sni=1#TuicNode",
+        )
+        assertNotNull(p)
+        p!!
+        assertEquals(ProfileType.TUIC, p.type)
+        assertTrue(p.extraOptions.contains("\"congestion-controller\":\"bbr\""))
+        assertTrue(p.extraOptions.contains("\"udp-relay-mode\":\"native\""))
+        assertTrue(p.extraOptions.contains("\"disable-sni\":\"1\""))
+        assertTrue(!p.extraOptions.contains("udp_relay_mode"))
     }
 
     @Test

@@ -450,7 +450,8 @@ object LinkParsers {
             extraOptions = queryExtras(
                 query,
                 setOf("sni", "alpn", "fp", "fingerprint", "allow_insecure", "allowInsecure", "insecure"),
-                // The TUIC link spec spells this one differently from the core's option.
+                // TUIC's own spelling is the one name the generic kebab-case pass
+                // cannot guess: the core calls it congestion-controller.
                 mapOf("congestion_control" to "congestion-controller"),
             ),
         )
@@ -578,6 +579,7 @@ object LinkParsers {
             extraOptions = queryExtras(
                 query,
                 setOf("sni", "alpn", "fp", "fingerprint", "allow_insecure", "allowInsecure", "insecure"),
+                mapOf("congestion_control" to "congestion-controller"),
             ),
         )
     }
@@ -608,7 +610,10 @@ object LinkParsers {
         val extras = LinkedHashMap<String, JsonElement>()
         query.forEach { (key, value) ->
             if (key !in excluded && value.isNotEmpty()) {
-                extras[rename[key] ?: key] = JsonPrimitive(value)
+                // Share links spell the core's option tags with underscores; mihomo's
+                // proxy tags are kebab-case. An unconverted key is silently ignored.
+                val name = rename[key] ?: key.replace('_', '-')
+                extras[name] = JsonPrimitive(value)
             }
         }
         return if (extras.isEmpty()) "" else JsonObject(extras).toString()

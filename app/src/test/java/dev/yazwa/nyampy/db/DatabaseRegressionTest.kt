@@ -159,6 +159,25 @@ class DatabaseRegressionTest {
         assertNotNull(db.profileDao().byId("manual"))
     }
 
+    @Test
+    fun `legacy direct group is hidden and removed with its profiles`() = runBlocking {
+        val repository = SubscriptionRepository(RuntimeEnvironment.getApplication(), db, { null })
+        db.subscriptionDao().upsert(SubscriptionEntity(id = LEGACY_DIRECT_SUBSCRIPTION_ID, name = "Напрямую"))
+        db.profileDao().replaceProfiles(
+            LEGACY_DIRECT_SUBSCRIPTION_ID,
+            listOf(ProfileEntity(
+                id = "direct-row", subscriptionId = LEGACY_DIRECT_SUBSCRIPTION_ID,
+                type = ProfileType.SOCKS, server = "127.0.0.1", serverPort = 17890,
+            )),
+        )
+
+        assertEquals(listOf("sub"), repository.subscriptions().first().map { it.id })
+        assertTrue(repository.removeLegacyDirectGroup())
+        assertNull(db.subscriptionDao().byId(LEGACY_DIRECT_SUBSCRIPTION_ID))
+        assertNull(db.profileDao().byId("direct-row"))
+        assertFalse(repository.removeLegacyDirectGroup())
+    }
+
     @Test fun `manual balancer refresh replaces members and removes orphan internals`() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val database = Room.inMemoryDatabaseBuilder(context, NyampyDatabase::class.java).allowMainThreadQueries().build()

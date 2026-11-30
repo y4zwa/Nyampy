@@ -21,12 +21,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import dev.yazwa.nyampy.db.NyampyDatabase
+import dev.yazwa.nyampy.db.LEGACY_DIRECT_SUBSCRIPTION_ID
 import dev.yazwa.nyampy.db.ProfileEntity
 import dev.yazwa.nyampy.db.ProfileType
 import dev.yazwa.nyampy.db.SubscriptionEntity
 import dev.yazwa.nyampy.db.WARP_SUBSCRIPTION_ID
 import dev.yazwa.nyampy.db.balancerMemberKeys
 import dev.yazwa.nyampy.db.computeLinkKey
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -60,9 +62,11 @@ class SubscriptionRepository(
     private val subscriptions = db.subscriptionDao()
     private val profiles = db.profileDao()
 
-    /** Every subscription, the WARP group's anchor row aside — that one is plumbing. */
+    /** Every subscription, the generated groups' anchor rows aside — that one is plumbing. */
     fun subscriptions(): Flow<List<SubscriptionEntity>> =
-        subscriptions.all().map { rows -> rows.filterNot { it.id == WARP_SUBSCRIPTION_ID } }
+        subscriptions.all().map { rows ->
+            rows.filterNot { it.id == WARP_SUBSCRIPTION_ID || it.id == LEGACY_DIRECT_SUBSCRIPTION_ID }
+        }
 
     /** The manual (subscription-less) profile count, as a flow — the setup gate watches it. */
     val manualProfileCount: Flow<Int> = profiles.manualCount()
@@ -179,6 +183,21 @@ class SubscriptionRepository(
         Log.i(TAG, "Deleted subscription $id")
     }
 
+    /**
+     * Removes the direct-bypass group an install of the abandoned 2026-11-28 experiment
+     * left behind. This build has no direct mode: the anchor row kept the group visible
+     * as a second «Напрямую», and its profiles were dangling SOCKS rows. The foreign key
+     * takes the profiles with the subscription. The sidecar files have no readers here.
+     */
+    internal suspend fun removeLegacyDirectGroup(): Boolean = withContext(Dispatchers.IO) {
+        val existed = subscriptions.byId(LEGACY_DIRECT_SUBSCRIPTION_ID) != null
+        subscriptions.delete(LEGACY_DIRECT_SUBSCRIPTION_ID)
+        logoFile(LEGACY_DIRECT_SUBSCRIPTION_ID).delete()
+        listOf("direct.json", "warp.json").forEach { File(context.filesDir, it).delete() }
+        if (existed) Log.i(TAG, "Removed the legacy direct group")
+        existed
+    }
+
     suspend fun setSubscriptionAutoUpdate(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
         subscriptions.byId(id)?.let { sub ->
             subscriptions.setAutoUpdate(id, enabled)
@@ -251,21 +270,26 @@ class SubscriptionRepository(
     }
 
     /**
-     * Registers a WARP device (the first time, or again when [fresh] is asked) and stores
-     * the group's rows. The account file outlives the rows: a regeneration keeps the same
-     * device and its obfuscation, so the rows come back with their identity and pings —
-     * only a "fresh" run, the account being dead, mints a new one. Returns how many
+     * Registers the WARP device pool (the first time, or again when [fresh] is asked) and
+     * stores the group's rows. Each row is bound to one device round-robin: Cloudflare keys
+     * a session by the client's key, so independent devices may be probed at once without
+     * stealing each other's handshake. The file outlives the rows, so a regeneration keeps
+     * the same devices and their pings; only "fresh" mints new ones. Returns how many
      * servers the group holds.
      */
     suspend fun generateWarp(fresh: Boolean = false): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val store = WarpAccountStore(context)
-            // A fresh registration only replaces the stored device once the new one has
+            // Fresh registrations replace the stored devices only once every new one has
             // actually been minted: clearing first would leave the group with no account
             // at all if the API happened to be down.
-            val account = (if (fresh) null else store.load())
-                ?: WarpClient.register().getOrThrow().also(store::save)
-            val drafts = WarpGenerator.build(account)
+            val existing = if (fresh) emptyList() else store.loadAll().distinctBy { it.privateKey }
+            val accounts = existing.toMutableList()
+            while (accounts.size < WARP_ACCOUNT_POOL_SIZE) {
+                accounts += WarpClient.register().getOrThrow()
+            }
+            if (accounts != existing) store.saveAll(accounts)
+            val drafts = WarpGenerator.build(accounts)
             db.withTransaction {
                 // Profiles carry a foreign key to the subscriptions table, so the group
                 // needs a row of its own to hang on. It never leaves the database: the
@@ -283,7 +307,7 @@ class SubscriptionRepository(
                 val old = profiles.bySubscriptionOnce(WARP_SUBSCRIPTION_ID)
                 profiles.replaceProfiles(WARP_SUBSCRIPTION_ID, stamped(drafts, WARP_SUBSCRIPTION_ID, old))
             }
-            Log.i(TAG, "WARP group holds ${drafts.size} servers")
+            Log.i(TAG, "WARP group holds ${drafts.size} servers on ${accounts.size} accounts")
             drafts.size
         }.onFailure { logFailure("warp", null, it) }
     }

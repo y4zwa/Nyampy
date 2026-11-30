@@ -42,6 +42,7 @@ object MihomoCore {
     /** The document's single-proxy name and the probe budget. */
     private const val LIVE_PROXY_NAME = "node"
     private const val PROBE_TIMEOUT_MS = 5000
+    private const val MAX_PROBE_TIMEOUT_MS = 15_000L
 
     private const val LOG_CAPACITY = 1000
     private const val LOG_MAX_CHARS = 48 * 1024
@@ -350,12 +351,21 @@ object MihomoCore {
     /**
      * A real HTTP delay through the profile's own proxy: mihomo parses the one-proxy
      * document and probes it the way its url-test group does, so the number matches
-     * what every other Clash client shows.
+     * what every other Clash client shows. WARP asks for a longer budget: its handshake
+     * retransmits at about five seconds, the normal probe's old deadline.
      */
-    fun measureOutboundDelay(configYaml: String, testUrl: String): Long {
+    fun measureOutboundDelay(
+        configYaml: String,
+        testUrl: String,
+        timeoutMillis: Long = PROBE_TIMEOUT_MS.toLong(),
+    ): Long {
         if (awaitInitOrNull() == null) return -1L
         return try {
-            Nyampycore.testDelay(configYaml, testUrl.ifEmpty { ClashConfig.DEFAULT_TEST_URL }, PROBE_TIMEOUT_MS.toLong()).toLong()
+            Nyampycore.testDelay(
+                configYaml,
+                testUrl.ifEmpty { ClashConfig.DEFAULT_TEST_URL },
+                timeoutMillis.coerceIn(500L, MAX_PROBE_TIMEOUT_MS),
+            )
         } catch (e: Exception) {
             log(Log.WARN, "testDelay failed", e)
             -1L
@@ -375,7 +385,7 @@ object MihomoCore {
                 LIVE_PROXY_NAME,
                 testUrl.ifEmpty { ClashConfig.DEFAULT_TEST_URL },
                 timeoutMillis.coerceIn(500L, PROBE_TIMEOUT_MS.toLong()),
-            ).toLong()
+            )
         } catch (e: Exception) {
             log(Log.WARN, "liveDelay failed", e)
             -1L

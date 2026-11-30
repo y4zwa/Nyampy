@@ -20,7 +20,12 @@ class TunnelClientRegressionTest {
             override fun disconnect() = Unit
             override fun connectedAtMillis() = 0L
             override fun trafficBytes() = longArrayOf(0, 0, 1)
-            override fun measureDelay(configJson: String?, testUrl: String?, result: IDelayResult?) {
+            override fun measureDelay(
+                configJson: String?,
+                testUrl: String?,
+                timeoutMillis: Long,
+                result: IDelayResult?,
+            ) {
                 result?.onResult(delay)
             }
             override fun measureLiveDelay(testUrl: String?) = delay

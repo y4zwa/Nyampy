@@ -117,9 +117,14 @@ class TunnelClient(context: Context) {
 
     /**
      * A real delay measurement through [configJson], performed by a one-off core instance
-     * in the ":core" process. Null when unreachable.
+     * in the ":core" process. [timeoutMillis] is the core-side probe budget; Null when
+     * unreachable.
      */
-    suspend fun measureDelay(configJson: String, testUrl: String): Long? {
+    suspend fun measureDelay(
+        configJson: String,
+        testUrl: String,
+        timeoutMillis: Long = 5_000L,
+    ): Long? {
         val remote = remoteService() ?: return null
         val binder = remote.asBinder()
         val result = CompletableDeferred<Long?>()
@@ -132,11 +137,12 @@ class TunnelClient(context: Context) {
         return try {
             binder.linkToDeath(deathRecipient, 0)
             try {
-                remote.measureDelay(configJson, testUrl, callback)
-                // The service's own probe is bounded at 5 s; a callback that never comes
-                // means the core is wedged, and the sweep must not hold its permit for
-                // ever. A late callback lands on a finished deferred and is ignored.
-                withTimeoutOrNull(20_000L) { result.await() }
+                remote.measureDelay(configJson, testUrl, timeoutMillis, callback)
+                // The core's own probe is bounded by [timeoutMillis]; a callback that
+                // never comes means the core is wedged, and the sweep must not hold its
+                // permit forever. A late callback lands on a finished deferred and is
+                // ignored.
+                withTimeoutOrNull(timeoutMillis + 5_000L) { result.await() }
             } finally {
                 binder.unlinkToDeath(deathRecipient, 0)
             }

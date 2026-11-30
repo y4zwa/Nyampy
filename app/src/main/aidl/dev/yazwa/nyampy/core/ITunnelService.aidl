@@ -18,10 +18,11 @@ interface ITunnelService {
     long[] trafficBytes();
 
     /**
-     * Measures the real delay through the given complete Xray config (one tested outbound,
-     * no inbounds) in the core process. The callback receives -1 on failure.
+     * Measures the real delay through the given complete mihomo config (one tested
+     * outbound, no inbounds) in the core process. [timeoutMillis] bounds the probe;
+     * the callback receives -1 on failure.
      */
-    void measureDelay(String configJson, String testUrl, IDelayResult result);
+    void measureDelay(String configJson, String testUrl, long timeoutMillis, IDelayResult result);
 
     /**
      * Measures the delay through the *running* core's tunnel, fetching [testUrl] through
