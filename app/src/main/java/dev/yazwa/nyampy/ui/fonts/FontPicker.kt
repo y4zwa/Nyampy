@@ -11,7 +11,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -50,8 +48,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -68,15 +64,13 @@ import dev.yazwa.nyampy.ui.components.rememberHapticPoke
 import java.io.File
 
 /**
- * The font setting, picked right in its row: one square "Aa" tile per font, set in the font
- * itself - the system default, Nunito Bold, Inter, then the user's imports alphabetically -
- * and the stadium-shaped import button last. The supporting line names the active font,
- * since the tiles carry no names of their own.
+ * The font setting, picked right in its row: the title, then one square "Aa" tile per font,
+ * set in the font itself - Nunito Bold, the system default, Inter, then the user's imports
+ * alphabetically - and the stadium-shaped import button last. The supporting line names the
+ * active font, since the tiles carry no names of their own.
  *
- * While the tiles fit beside the title they sit at the row's end like the theme buttons.
- * Once they would crowd the title, the title steps aside: the tiles take the row's full width
- * (scrolling sideways like the accent palette when they outgrow it) and the supporting line
- * moves under them.
+ * The title stands above the tiles, like every other settings row: the run is wider than a
+ * phone, so it scrolls sideways like the accent palette, never squeezing the title.
  */
 @Composable
 fun FontPickerRow(
@@ -137,6 +131,17 @@ fun FontPickerRow(
     }
 
     val tiles: @Composable () -> Unit = {
+        // Nunito Bold leads the run: it is the font the app ships by default and the one
+        // most rows are picked through, so it should never be the tile that scrolls away.
+        FontTile(
+            family = FontRegistry.nunito,
+            label = stringResource(R.string.fonts_nunito),
+            selected = active == FontRegistry.NUNITO_ID,
+            onClick = {
+                importError = null
+                onSelect(FontRegistry.NUNITO_ID)
+            },
+        )
         FontTile(
             family = null,
             label = stringResource(R.string.fonts_system),
@@ -153,15 +158,6 @@ fun FontPickerRow(
             onClick = {
                 importError = null
                 onSelect(FontRegistry.INTER_ID)
-            },
-        )
-        FontTile(
-            family = FontRegistry.nunito,
-            label = stringResource(R.string.fonts_nunito),
-            selected = active == FontRegistry.NUNITO_ID,
-            onClick = {
-                importError = null
-                onSelect(FontRegistry.NUNITO_ID)
             },
         )
         // The user's own fonts sit apart behind the palette's strip; with none, no strip.
@@ -199,60 +195,30 @@ fun FontPickerRow(
         )
     }
 
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val density = LocalDensity.current
-        val measurer = rememberTextMeasurer()
-        val titleStyle = MaterialTheme.typography.bodyLarge
-        val titleWidth = remember(title, titleStyle, density) {
-            with(density) { measurer.measure(title, titleStyle).size.width.toDp() }
-        }
-        // Everything the inline layout needs on one line: the padding either side, the
-        // title, the gap after it and the whole run of tiles.
-        val inlineWidth = RowPadding * 2 + titleWidth + TitleGap + tilesWidth(customFonts.size)
-        if (inlineWidth <= maxWidth) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(RowPadding),
-                horizontalArrangement = Arrangement.spacedBy(TitleGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = titleStyle,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    supporting(Modifier)
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(TileGap),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    tiles()
-                }
-            }
-        } else {
-            Column(Modifier.fillMaxWidth()) {
-                // The scroll runs the card's full width with the padding inside the scrolled
-                // content, as in the accent palette: the tiles slide under the card's rounding
-                // instead of stopping short of it.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+    Column(modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(start = RowPadding, end = RowPadding, top = RowPadding),
+        )
+        // The scroll runs the card's full width with the padding inside the scrolled
+        // content, as in the accent palette: the tiles slide under the card's rounding
+        // instead of stopping short of it.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .controllerHorizontalFocusGroup()
-                        .padding(start = RowPadding, end = RowPadding, top = RowPadding, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(TileGap),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    tiles()
-                }
-                supporting(
-                    Modifier.padding(start = RowPadding, end = RowPadding, bottom = RowPadding),
-                )
-            }
+                .padding(start = RowPadding, end = RowPadding, top = 12.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(TileGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tiles()
         }
+        supporting(
+            Modifier.padding(start = RowPadding, end = RowPadding, bottom = RowPadding),
+        )
     }
 }
 
@@ -426,23 +392,10 @@ private fun AddFontButton(onClick: () -> Unit) {
     }
 }
 
-/**
- * The whole run: the two built-in tiles, the strip and [customCount] imported tiles when
- * there are any, and the import button, gaps included.
- */
-private fun tilesWidth(customCount: Int): Dp {
-    val fonts = 2 + customCount
-    val divider = if (customCount > 0) DividerWidth + TileGap else 0.dp
-    return (TileSize + TileGap) * fonts + divider + AddButtonWidth
-}
-
 private val RowPadding = 16.dp
-private val TitleGap = 16.dp
 private val TileSize = 48.dp
 private val TileShape = RoundedCornerShape(16.dp)
 private val TileGap = 12.dp
-/** The palette strip's own width (see [SwatchDivider]). */
-private val DividerWidth = 3.dp
 private val AddButtonWidth = 36.dp
 private val AddButtonHeight = TileSize
 

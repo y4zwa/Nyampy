@@ -140,6 +140,10 @@ data class ServersUiState(
     val totalServers: Int = 0,
     /** Whether a real-ping sweep over the list is running (the pull-to-refresh action). */
     val isPinging: Boolean = false,
+    /** How many probes the running sweep has answered, and how many it set out to run —
+     *  the bottom pill's progress and its own reason to stand there. */
+    val pingDone: Int = 0,
+    val pingTotal: Int = 0,
     /** Whether the subscription is being fetched right now (the update button). */
     val isUpdating: Boolean = false,
     val error: String? = null,
@@ -662,9 +666,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             selectedProfileId = visible.firstOrNull { it.id == connection.value.selectedProfileId }?.id
                                 ?: visible.firstOrNull()?.id)
                     }
-                    if (visible.any { it.lastTestAt == null }) {
-                        startServerSweep(true)
-                    }
                 }
         }
     }
@@ -950,8 +951,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // The standalone group has no URL to re-fetch; its rows are only ever the
         // user's own pastes.
         if (id == STANDALONE_SUBSCRIPTION_ID) return
-        // The WARP group refreshes by rebuilding its rows from the stored device — the
-        // same thing its own button does.
+        // The WARP group refreshes by registering the devices anew — the same thing its
+        // own button does, and the only refresh that can bring a banned endpoint back.
         if (id == WARP_SUBSCRIPTION_ID) {
             generateWarp()
             return
@@ -972,18 +973,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * The WARP group: registers a device on the first call and stores one row per
-     * Cloudflare endpoint, the group standing in the list like a subscription of its own.
-     * [fresh] throws the stored device away and mints a new one — the account behind it
-     * stopped working, or the obfuscation is due a new set of junk params.
+     * The WARP group: registers fresh devices and stores one row per Cloudflare endpoint,
+     * the group standing in the list like a subscription of its own. Every call mints a
+     * new account — rebuilding the rows on the stored device changed nothing, because a
+     * config that stopped answering was a banned endpoint, not a broken document.
      */
-    fun generateWarp(fresh: Boolean = false, onDone: (String?) -> Unit = {}) {
+    fun generateWarp(onDone: (String?) -> Unit = {}) {
         if (_updatingSubscriptionId.value != null) return
         _updatingSubscriptionId.value = WARP_SUBSCRIPTION_ID
         _servers.update { it.copy(isUpdating = true, error = null) }
         val firstConfigEver = appIsEmpty()
         viewModelScope.launch {
-            repository.generateWarp(fresh)
+            repository.generateWarp()
                 .onSuccess { count ->
                     _servers.update { it.copy(isUpdating = false, error = null) }
                     // The group the configs landed in becomes the shown one, the same
@@ -1168,10 +1169,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 awaitClose { connectivity.unregisterNetworkCallback(callback) }
             }.distinctUntilChanged().drop(1).collect { network ->
+                // Pings belong to the person holding the phone: a network change puts
+                // down whatever the old one was measuring, and starts nothing on its own.
                 pingNetworkLost = network == null
-                cancelServerSweep()
-                individualPings.values.toList().forEach { it.cancel() }
-                if (!pingNetworkLost) startServerSweep(onlyUntested = false)
+                cancelPing()
             }
         }
     }
@@ -1182,90 +1183,161 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * every profile's chip answers with its own number — or a dash, when the server is
      * unreachable.
      */
-    fun pingServers() = startServerSweep(onlyUntested = false)
+    fun pingServers() {
+        // A running sweep is ended by its own cancel, never restarted under the finger.
+        if (_servers.value.isPinging) return
+        startServerSweep()
+    }
+
+    /** Stops the sweep and every loose row's ping; whatever already landed stays. */
+    fun cancelPing() {
+        cancelServerSweep()
+        individualPings.values.toList().forEach { it.cancel() }
+        individualPings.clear()
+    }
 
     private fun cancelServerSweep() {
         sweepGeneration++
         sweepJob?.cancel()
         sweepJob = null
-        _servers.update { it.copy(isPinging = false) }
+        _servers.update { it.copy(isPinging = false, pingDone = 0, pingTotal = 0) }
     }
 
-    private fun startServerSweep(onlyUntested: Boolean, targetProfileId: String? = null) {
-        if (pingNetworkLost || (onlyUntested && sweepJob?.isActive == true)) return
+    private fun startServerSweep(targetProfileId: String? = null) {
+        if (pingNetworkLost) return
         val targets = _servers.value.profiles.filter {
-            (targetProfileId == null || it.id == targetProfileId) && (!onlyUntested || it.lastTestAt == null)
+            targetProfileId == null || it.id == targetProfileId
         }
         if (targets.isEmpty()) return
         val subscriptionId = selectedSubscriptionId.value?.takeUnless { it == STANDALONE_SUBSCRIPTION_ID }
         val generation = ++sweepGeneration
         sweepJob?.cancel()
-        _servers.update { it.copy(isPinging = true) }
         sweepJob = viewModelScope.launch {
             try {
                 val testUrl = connection.value.delayTestUrl
                 val allRows = repository.profilesOf(subscriptionId).first()
+                // The sweep's world is the chip's own: every server the subscription
+                // carries, hidden group members included, one row per link key. A list of
+                // balancers alone shows ten rows, but the number at the top counts fifty
+                // servers — the pill counts that same fifty, so the two can never disagree.
+                val serverRows = allRows.filter { it.type != ProfileType.BALANCER }
+                val idsByKey = serverRows.groupBy { it.linkKey }
+                    .mapValues { (_, rows) -> rows.map { it.id } }
+                val visibleIds = _servers.value.profiles.mapTo(HashSet()) { it.id }
+                // One probe per server, and the row the person can see is the one that
+                // carries the number when the panel repeats a server as several rows.
+                val representatives = serverRows
+                    .sortedByDescending { it.id in visibleIds }
+                    .distinctBy { it.linkKey }
                 val balancers = targets.filter { it.type == ProfileType.BALANCER }
                     .associateWith { balancer ->
                         val keys = balancer.balancerMemberKeys.toSet()
-                        val members = allRows.filter { it.type != ProfileType.BALANCER && it.linkKey in keys }
-                        members.ifEmpty { allRows.filter { it.type != ProfileType.BALANCER } }
+                        val members = serverRows.filter { it.linkKey in keys }
+                        members.ifEmpty { serverRows }
                     }
-                val profiles = (targets.filter { it.type != ProfileType.BALANCER } + balancers.values.flatten())
-                    .distinctBy { it.id }
-                val parallelism = if (allRows.count { it.type != ProfileType.BALANCER } > LARGE_PING_LIST_THRESHOLD) {
-                    TunnelClient.MAX_PARALLEL_DELAY_TESTS
+                // A full sweep probes every server; a tapped row or balancer probes only
+                // what that tap asked about.
+                val profiles = if (targetProfileId == null) {
+                    representatives
                 } else {
-                    REGULAR_PING_CONCURRENCY
+                    (targets.filter { it.type != ProfileType.BALANCER } + balancers.values.flatten())
+                        .distinctBy { it.id }
                 }
-                val largeList = parallelism > REGULAR_PING_CONCURRENCY
-                val queue = if (onlyUntested) profiles else withContext(Dispatchers.Default) {
-                    profiles.sortedBy { profile ->
-                        when {
-                            (profile.testDelayMillis ?: -1) >= 0 -> 0
-                            profile.lastTestAt == null -> 1
-                            else -> 2
-                        }
-                    }
+                // The row the person is looking at answers first: on a cold, long list the
+                // one number that matters should not wait behind forty others.
+                val selectedId = connection.value.selectedProfileId
+                val queue = withContext(Dispatchers.Default) {
+                    profiles.sortedWith(
+                        compareBy<ProfileEntity> { it.id != selectedId }
+                            .thenBy { profile ->
+                                when {
+                                    (profile.testDelayMillis ?: -1) >= 0 -> 0
+                                    profile.lastTestAt == null -> 1
+                                    else -> 2
+                                }
+                            },
+                    )
                 }
+                _servers.update { it.copy(isPinging = true, pingDone = 0, pingTotal = profiles.size) }
                 coroutineScope {
-                    val results = Channel<Pair<String, Long?>>(Channel.UNLIMITED)
+                    val results = Channel<Pair<ProfileEntity, Long?>>(Channel.UNLIMITED)
                     val writer = launch {
-                        val measuredMembers = mutableMapOf<String, Long?>()
-                        val publishedBalancers = mutableSetOf<String>()
+                        // The delay of a server, by link key: the balancers read their
+                        // members through it, whatever row ids the panel handed out.
+                        val measuredByKey = mutableMapOf<String, Long?>()
+                        // The balancer's published value, so a running best that has not
+                        // improved is not written again. A null once every member is in.
+                        val publishedBalancers = mutableMapOf<String, Long?>()
                         val emptyBalancers = balancers.filterValues { it.isEmpty() }.keys
                         if (emptyBalancers.isNotEmpty()) {
                             repository.setProfileDelays(emptyBalancers.map { it.id to null }, System.currentTimeMillis())
-                            publishedBalancers.addAll(emptyBalancers.map { it.id })
+                            emptyBalancers.forEach { publishedBalancers[it.id] = null }
                         }
                         while (true) {
                             val first = results.receiveCatching().getOrNull() ?: break
                             val batch = mutableListOf(first)
-                            delay(150)
+                            // The window gathers results that landed together into one write;
+                            // kept short, it is the lag between a probe answering and the row
+                            // showing its number, and that lag is what the eye reads as speed.
+                            delay(80)
                             while (true) batch.add(results.tryReceive().getOrNull() ?: break)
-                            batch.forEach { (id, delay) -> measuredMembers[id] = delay }
-                            for ((balancer, members) in balancers) {
-                                if (balancer.id in publishedBalancers || members.any { it.id !in measuredMembers }) continue
-                                val best = members.mapNotNull { measuredMembers[it.id]?.takeIf { value -> value >= 0 } }
-                                    .minOrNull()
-                                batch.add(balancer.id to best)
-                                publishedBalancers.add(balancer.id)
+                            batch.forEach { (row, delay) -> measuredByKey[row.linkKey] = delay }
+                            val measuredCount = batch.size
+                            // Every row sharing the measured server wears the number.
+                            val writes = mutableListOf<Pair<String, Long?>>()
+                            batch.forEach { (row, delay) ->
+                                idsByKey[row.linkKey]?.forEach { id -> writes += id to delay }
                             }
-                            repository.setProfileDelays(batch, System.currentTimeMillis())
+                            // A balancer's number is the best of its members, so it can stand
+                            // the moment the first good member answers and sharpen as better
+                            // ones do. Waiting for every member — one dead node costs five
+                            // seconds — is what kept a whole screen of balancers blank.
+                            for ((balancer, members) in balancers) {
+                                val best = members.mapNotNull { measuredByKey[it.linkKey]?.takeIf { value -> value >= 0 } }
+                                    .minOrNull()
+                                val settled = members.all { it.linkKey in measuredByKey }
+                                if (best == null && !settled) continue
+                                if (publishedBalancers.containsKey(balancer.id) &&
+                                    publishedBalancers[balancer.id] == best
+                                ) {
+                                    continue
+                                }
+                                writes += balancer.id to best
+                                publishedBalancers[balancer.id] = best
+                            }
+                            // The rows wear their numbers the moment a probe answers: the
+                            // state first, the database write after it, the flow's own echo
+                            // only confirming what the list already shows.
+                            val stamp = System.currentTimeMillis()
+                            val landed = writes.toMap()
+                            _servers.update { state ->
+                                state.copy(
+                                    profiles = state.profiles.map { row ->
+                                        landed[row.id]?.let { delay ->
+                                            row.copy(testDelayMillis = delay, lastTestAt = stamp)
+                                        } ?: row
+                                    },
+                                    concealed = state.concealed.map { row ->
+                                        landed[row.id]?.let { delay ->
+                                            row.copy(testDelayMillis = delay, lastTestAt = stamp)
+                                        } ?: row
+                                    },
+                                    pingDone = (state.pingDone + measuredCount).coerceAtMost(state.pingTotal),
+                                )
+                            }
+                            repository.setProfileDelays(writes, stamp)
                         }
                     }
                     try {
                         val next = java.util.concurrent.atomic.AtomicInteger()
-                        List(minOf(queue.size, parallelism)) {
+                        // The core's own delay pool runs 25 probes at once; a sweep that
+                        // stopped at ten made the back half of a list trickle in while the
+                        // first half sat finished — the gap Vision never had.
+                        List(minOf(queue.size, TunnelClient.MAX_PARALLEL_DELAY_TESTS)) {
                             launch {
                                 while (currentCoroutineContext().isActive) {
                                     val profile = queue.getOrNull(next.getAndIncrement()) ?: break
-                                    val measured = if (largeList) {
-                                        measureServerDelay(profile, testUrl)
-                                    } else {
-                                        regularPingSemaphore.withPermit { measureServerDelay(profile, testUrl) }
-                                    }
-                                    results.send(profile.id to measured)
+                                    results.send(profile to measureServerDelay(profile, testUrl))
                                 }
                             }
                         }.joinAll()
@@ -1276,7 +1348,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             catch (e: Exception) {
                 if (generation == sweepGeneration) _servers.update { it.copy(error = e.message ?: app.getString(R.string.error_unknown)) }
             } finally {
-                if (generation == sweepGeneration) _servers.update { it.copy(isPinging = false) }
+                if (generation == sweepGeneration) {
+                    _servers.update { it.copy(isPinging = false, pingDone = 0, pingTotal = 0) }
+                }
             }
         }
     }
@@ -1319,7 +1393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val profile = _servers.value.profiles.firstOrNull { it.id == id } ?: return
         if (pingNetworkLost) return
         if (profile.type == ProfileType.BALANCER) {
-            startServerSweep(onlyUntested = false, targetProfileId = id)
+            startServerSweep(targetProfileId = id)
             return
         }
         individualPings[id]?.cancel()
@@ -1627,8 +1701,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
 
     private companion object {
-        const val REGULAR_PING_CONCURRENCY = 10
-        const val LARGE_PING_LIST_THRESHOLD = 45
+        /** The cap on loose, one-row-at-a-time pings; a sweep runs the core's whole pool. */
+        const val REGULAR_PING_CONCURRENCY = 25
 
         /** The graph window: history older than this falls off the left edge. */
         const val STATS_WINDOW_MILLIS = 15 * 60_000L

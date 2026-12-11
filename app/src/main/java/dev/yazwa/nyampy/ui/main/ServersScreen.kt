@@ -87,6 +87,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
@@ -106,15 +107,24 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -140,6 +150,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import dev.yazwa.nyampy.ui.components.restoreControllerFocus
 import dev.yazwa.nyampy.ui.components.controllerContextMenu
@@ -208,10 +219,11 @@ fun ServersScreen(
     tunnelUp: Boolean = false,
     onUpdate: () -> Unit,
     onPing: () -> Unit,
+    onCancelPing: () -> Unit,
     onPingServer: (String) -> Unit,
     onSelectSubscription: (String) -> Unit,
     onAddSubscription: (url: String, name: String?, onDone: (String?) -> Unit) -> Unit,
-    onGenerateWarp: (fresh: Boolean, onDone: (String?) -> Unit) -> Unit = { _, done -> done(null) },
+    onGenerateWarp: (onDone: (String?) -> Unit) -> Unit = { done -> done(null) },
     onDeleteSubscription: (String) -> Unit,
     onDeleteManualProfile: (String) -> Unit,
     onTogglePinned: (String, Boolean) -> Unit,
@@ -348,6 +360,20 @@ fun ServersScreen(
 
     // Rows sit under the floating bar while the list outgrows the screen.
     val listState = rememberLazyListState()
+    // The cancel pill wears the floating bar's own glass: with the frost on, the list is
+    // recorded into a layer and re-drawn inside the pill, blurred, under the same tint.
+    val uiSettings = LocalUiSettings.current
+    val glassOn = uiSettings.navigationBarBlur
+    val glassTint = uiSettings.navigationBarBlurIntensity
+    val glass = rememberGraphicsLayer()
+    // Where the recorded slice's own (0,0) sits in the window: the pill re-draws the layer
+    // from that anchor, not from the window's corner — the list is inset by the screen
+    // margins, and the slice has to follow its real origin.
+    var glassOrigin by remember { mutableStateOf(IntOffset.Zero) }
+    // Only while the pill stands: recording the list every frame costs a copy, and the
+    // layer keeps its last frame through the pill's own fade-out.
+    val pillVisible = state.isPinging && uiSettings.pingCancelPill
+    val glassActive = glassOn && pillVisible
     val contentUnderBar by remember {
         derivedStateOf { listState.canScrollForward || listState.canScrollBackward }
     }
@@ -355,12 +381,66 @@ fun ServersScreen(
     ReportBarCoverage(contentUnderBar, underlaid = rowsReachBar)
 
     // The wave grows with the pull while a ping sweep runs; the servers are reachable with
-    // or without the tunnel, so the pull always answers.
+    // or without the tunnel, so the pull always answers. A sweep already in flight is not
+    // restarted under the finger: the same pull puts it down — and the pill above the bar
+    // says so out loud for anyone who would rather tap.
+    val cancelPoke = rememberHapticSoftPoke()
+    val pullCancelReach = with(LocalDensity.current) { PULL_CANCEL_REACH.toPx() }
+    // How far the finger has dragged down for the cancel, handed to the pull box so the rows
+    // give past their refreshing rest while the finger is still down.
+    var cancelPull by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(state.isPinging) {
+        if (!state.isPinging) cancelPull = 0f
+    }
+    val pullToCancel = Modifier.pointerInput(state.isPinging) {
+        if (!state.isPinging) return@pointerInput
+        awaitPointerEventScope {
+            // The gesture is only watched, never consumed: the pull-to-refresh box keeps
+            // its own hand on the same finger.
+            var from: androidx.compose.ui.geometry.Offset? = null
+            var atTop = false
+            while (true) {
+                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                if (event.changes.size != 1) {
+                    from = null
+                    atTop = false
+                    cancelPull = 0f
+                    continue
+                }
+                val change = event.changes.first()
+                if (change.pressed) {
+                    if (from == null) {
+                        from = change.position
+                        // Only a gesture that began at the very top can be the pull.
+                        atTop = listState.firstVisibleItemIndex == 0 &&
+                            listState.firstVisibleItemScrollOffset == 0
+                        cancelPull = 0f
+                    } else if (atTop) {
+                        // The rows follow the finger along the way, not only on release.
+                        cancelPull = (change.position.y - from.y).coerceAtLeast(0f)
+                    }
+                } else {
+                    val start = from
+                    val pull = change.position - (start ?: change.position)
+                    if (start != null && atTop &&
+                        pull.y >= pullCancelReach && pull.y > kotlin.math.abs(pull.x)
+                    ) {
+                        cancelPoke()
+                        onCancelPing()
+                    }
+                    from = null
+                    atTop = false
+                    cancelPull = 0f
+                }
+            }
+        }
+    }
     WavyPullToRefreshBox(
         isRefreshing = state.isPinging,
-        onRefresh = onPing,
+        onRefresh = { if (state.isPinging) onCancelPing() else onPing() },
         enabled = true,
-        modifier = modifier.fillMaxSize(),
+        cancelPull = { cancelPull },
+        modifier = modifier.fillMaxSize().then(pullToCancel),
     ) { pullShift ->
         // Rows travel under the status bar and the floating bar (fading out behind the
         // shell gradients) and rest clear of both thanks to the content padding.
@@ -368,6 +448,9 @@ fun ServersScreen(
             .calculateTopPadding() + 24.dp
         val bottomContentPadding = WindowInsets.navigationBars.asPaddingValues()
             .calculateBottomPadding() + LocalBarReservedHeight.current
+        // While the pill stands, the list keeps one pill's worth of air under its last row,
+        // so the sweep's own hand never covers the server it is measuring.
+        val listBottomPadding = bottomContentPadding + if (pillVisible) 56.dp else 0.dp
         val rows = remember(state.profiles, state.concealed, revealConcealed, state.sort) {
             if (revealConcealed) (state.profiles + state.concealed).sortedWith(
                 state.sort.comparator(),
@@ -380,9 +463,15 @@ fun ServersScreen(
         )
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().screenPadding(),
-            contentPadding = remember(topContentPadding, bottomContentPadding, pullShift) {
-                pullShiftedPadding(topContentPadding, bottomContentPadding, pullShift)
+            // Recorded into the pill's glass layer, then drawn through unchanged.
+            modifier = Modifier.fillMaxSize().screenPadding()
+                .onGloballyPositioned { coordinates ->
+                    val at = coordinates.positionInRoot()
+                    glassOrigin = IntOffset(at.x.roundToInt(), at.y.roundToInt())
+                }
+                .then(Modifier.recordBehindBar(glass, glassActive)),
+            contentPadding = remember(topContentPadding, listBottomPadding, pullShift) {
+                pullShiftedPadding(topContentPadding, listBottomPadding, pullShift)
             },
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -553,6 +642,129 @@ fun ServersScreen(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() }, indication = null,
                             ) { foldPoke(); dropdownOpen = false })
+                    }
+                }
+            }
+        }
+        // The pill over the list's lower edge: the sweep says how far it has got, and the
+        // one thing a sweep in flight can be given — its own end. It rides clear of the
+        // floating bar, on the list's own bottom padding.
+        PingCancelPill(
+            visible = pillVisible,
+            done = state.pingDone,
+            total = state.pingTotal,
+            onCancel = onCancelPing,
+            glass = glass.takeIf { glassOn },
+            glassTint = glassTint,
+            glassOrigin = glassOrigin,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 16.dp, end = 16.dp, bottom = bottomContentPadding + 4.dp),
+        )
+    }
+}
+
+/**
+ * The sweep's own hand: how many probes have answered out of how many it set out to run,
+ * and the one action a sweep in flight has — its end. [visible] drives a fade-and-rise
+ * entrance from the bottom edge, so the pill never jumps into place.
+ *
+ * [glass], when the bar's frost is on, is the list recorded behind the pill: it is re-drawn
+ * inside the pill's bounds, blurred, under [glassTint] of the container tone — the very
+ * recipe the floating bar's paint uses, so the two read as one glass.
+ */
+@Composable
+private fun PingCancelPill(
+    visible: Boolean,
+    done: Int,
+    total: Int,
+    onCancel: () -> Unit,
+    glass: GraphicsLayer?,
+    glassTint: Float,
+    glassOrigin: IntOffset,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val poke = rememberHapticSoftPoke()
+    // The pill's own place in the window: the recorded list is translated into the pill's
+    // coordinates by it, so the slice behind the pill lands exactly in it.
+    var window by remember { mutableStateOf(IntOffset.Zero) }
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier
+            .onGloballyPositioned { coordinates ->
+                val at = coordinates.positionInRoot()
+                window = IntOffset(at.x.roundToInt(), at.y.roundToInt())
+            },
+        enter = fadeIn(motion.defaultEffectsSpec()) +
+            slideInVertically(motion.defaultSpatialSpec()) { it },
+        exit = fadeOut(motion.defaultEffectsSpec()) +
+            slideOutVertically(motion.defaultEffectsSpec()) { it },
+    ) {
+        Surface(
+            shape = CircleShape,
+            // Without the frost the bar is a plain slab, and the pill is one too; with it,
+            // the glass below paints the fill and the surface itself stays clear.
+            color = if (glass == null) colors.surfaceContainerHigh else Color.Transparent,
+            contentColor = colors.onSurface,
+            shadowElevation = 6.dp,
+        ) {
+            Box {
+                if (glass != null) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            // The fade and Modifier.blur's rectangle recipe — clamped edges,
+                            // clipped to the bounds — in one layer, set from inside its block.
+                            .graphicsLayer {
+                                val radius = (NavFrostBlur * glassTint).toPx()
+                                renderEffect = if (radius > 0f) {
+                                    BlurEffect(radius, radius, TileMode.Clamp)
+                                } else {
+                                    null
+                                }
+                                clip = true
+                            }
+                            .drawBehind {
+                                translate(
+                                    (glassOrigin.x - window.x).toFloat(),
+                                    (glassOrigin.y - window.y).toFloat(),
+                                ) {
+                                    drawLayer(glass)
+                                }
+                            },
+                    )
+                    // The glass's tint, as dense as the bar's own.
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .drawBehind {
+                                if (glassTint > 0f) {
+                                    drawRect(colors.surfaceContainerHigh.copy(alpha = glassTint))
+                                }
+                            },
+                    )
+                }
+                Row(
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (total > 0) {
+                            stringResource(R.string.servers_ping_progress, done, total)
+                        } else {
+                            stringResource(R.string.servers_ping_running)
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp),
+                    )
+                    TextButton(onClick = { poke(); onCancel() }) {
+                        Text(
+                            stringResource(R.string.servers_ping_cancel),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
                     }
                 }
             }
@@ -1307,7 +1519,7 @@ private fun SubscriptionDropdown(
     onAddOpenChange: (Boolean) -> Unit,
     onAddUrlChange: (String) -> Unit,
     onAdd: (url: String, onDone: (String?) -> Unit) -> Unit,
-    onGenerateWarp: (fresh: Boolean, onDone: (String?) -> Unit) -> Unit,
+    onGenerateWarp: (onDone: (String?) -> Unit) -> Unit,
     onSelect: (String) -> Unit,
     onDeleteRequest: (SubscriptionEntity) -> Unit,
     onTogglePinned: (String, Boolean) -> Unit,
@@ -1489,33 +1701,28 @@ private fun SubscriptionDropdown(
 @Composable
 private fun WarpActionRow(
     color: Color,
-    onGenerate: (fresh: Boolean, onDone: (String?) -> Unit) -> Unit,
+    onGenerate: (onDone: (String?) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val poke = rememberHapticPoke()
     var generating by remember { mutableStateOf(false) }
-    // The tap rebuilds the group on the account it already has; the long press throws
-    // the device away and registers a new one — the only way to get a fresh keypair and
-    // a fresh set of junk params, which is what a node that suddenly stops answering
-    // usually needs.
-    fun generate(fresh: Boolean) {
+    // Every tap mints a fresh device: rebuilding the rows on the stored account changed
+    // nothing, because a WARP config that stopped answering was a banned endpoint, not a
+    // broken document. There is no second variant to long-press for — this is the only
+    // way, and it is the one the row names.
+    fun generate() {
         if (generating) return
         poke()
         generating = true
-        onGenerate(fresh) { generating = false }
+        onGenerate { generating = false }
     }
     Surface(
+        onClick = { generate() },
         shape = MaterialTheme.shapes.extraLarge,
         color = color,
         contentColor = colors.onSurface,
-        modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onLongClick = { generate(true) },
-                onLongClickLabel = stringResource(R.string.warp_new_account),
-                onClick = { generate(false) },
-            ),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -3126,3 +3333,10 @@ private fun hslColor(hue: Float, saturation: Float, lightness: Float): Color =
 
 /** The pride lap: 12 s, the RAINBOW accent's own cycle time. */
 private const val PRIDE_CYCLE_MS = 12_000
+
+/**
+ * How far a pull must travel for a release to put a running sweep down. The same gesture
+ * that starts a sweep ends it: the pull only counts when it began at the very top of the
+ * list, so a scroll under the finger is never mistaken for the cancel.
+ */
+private val PULL_CANCEL_REACH = 96.dp

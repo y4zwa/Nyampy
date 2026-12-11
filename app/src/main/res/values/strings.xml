@@ -40,6 +40,9 @@
     <string name="servers_balancer_least_ping">least ping</string>
     <string name="servers_balancer_least_load">least load</string>
     <string name="servers_ping_ms">%1$d ms</string>
+    <string name="servers_ping_progress">Ping %1$d/%2$d</string>
+    <string name="servers_ping_running">Pinging…</string>
+    <string name="servers_ping_cancel">Cancel</string>
     <string name="servers_offline">can\'t ping</string>
     <string name="servers_empty_title">No servers</string>
     <string name="servers_empty_hint">Pull down to measure them, or update the subscription.</string>
@@ -139,6 +142,8 @@
     <string name="settings_legacy_animations_hint">Page switches the way 1.0.25 had them: the strip carries across every screen</string>
     <string name="settings_haptic_feedback">Haptic feedback</string>
     <string name="settings_haptic_feedback_hint">A light poke when the buttons are tapped</string>
+    <string name="settings_ping_cancel_pill">Ping cancel bar</string>
+    <string name="settings_ping_cancel_pill_hint">\u201cCancel\u201d under the server list while a sweep runs</string>
     <string name="settings_mask_addresses">Mask addresses</string>
     <string name="settings_mask_addresses_hint">IPs and domains never show in the lists</string>
     <string name="settings_fonts">Fonts</string>
@@ -174,7 +179,7 @@
     <string name="region_br">Brazil</string>
     <string name="settings_test_url">Delay test URL</string>
     <string name="settings_test_url_hint">Fetched through every server to measure the real ping</string>
-    <string name="per_app_title">Per-app proxy</string>
+    <string name="per_app_title">Exclude from proxy</string>
     <string name="per_app_hint">Don\'t route selected apps</string>
     <plurals name="per_app_count">
         <item quantity="one">Don\'t route %1$d app</item>

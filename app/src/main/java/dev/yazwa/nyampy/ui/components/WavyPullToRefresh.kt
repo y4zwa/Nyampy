@@ -66,6 +66,13 @@ fun WavyPullToRefreshBox(
     threshold: Dp = PullToRefreshDefaults.PositionalThreshold,
     contentAlignment: Alignment = Alignment.TopStart,
     onRefreshDenied: (() -> Unit)? = null,
+    /**
+     * A live pull while a refresh is already in flight, in pixels — how far the finger has
+     * dragged down from the top to put the running sweep down. The rows follow it past the
+     * refreshing rest on a rubber band, so the cancel reads as a pull of its own rather than
+     * a gesture that quietly does nothing until it fires.
+     */
+    cancelPull: () -> Float = { 0f },
     content: @Composable BoxScope.(pullShift: () -> Dp) -> Unit,
 ) {
     val controller = LocalInputMode.current == InputMode.CONTROLLER
@@ -85,9 +92,11 @@ fun WavyPullToRefreshBox(
     // tell a release apart (past the threshold it just holds still until the refresh ends),
     // and the bounce has to start the moment the finger lifts, not after the reload.
     val fingerDown = remember { mutableStateOf(false) }
+    val cancelPullNow = rememberUpdatedState(cancelPull)
     LaunchedEffect(state, density) {
         val restingRefresh = with(density) { PullRefreshingShift.toPx() }
         val stretch = with(density) { PullStretchReach.toPx() }
+        val cancelReach = with(density) { PullCancelReach.toPx() }
         // Emits (following, px): under the finger the band's give, once let go only the
         // resting target. The gesture keeps animating its own fraction after the release, but
         // the settle pair doesn't change with it, so the spring isn't restarted every frame —
@@ -96,12 +105,17 @@ fun WavyPullToRefreshBox(
         snapshotFlow {
             val fraction = state.distanceFraction
             val refreshing = isRefreshingState.value
-            // Only a live pull follows the finger; a touch while a refresh is in flight (the
-            // gesture holds the fraction at the threshold then) leaves the rows at rest.
-            if (fingerDown.value && !refreshing && fraction > 0f) {
-                true to stretch * (1f - exp(-fraction * PULL_STRETCH_RATE))
-            } else {
-                false to if (refreshing) restingRefresh else 0f
+            val cancel = cancelPullNow.value()
+            when {
+                // Pulling to put a running sweep down: the rows keep giving past the
+                // refreshing rest, on the band's own shape.
+                fingerDown.value && refreshing && cancel > 0f ->
+                    true to restingRefresh + cancelReach * (1f - exp(-cancel / cancelReach))
+                // Only a live pull follows the finger; a touch without one leaves the rows
+                // at rest.
+                fingerDown.value && !refreshing && fraction > 0f ->
+                    true to stretch * (1f - exp(-fraction * PULL_STRETCH_RATE))
+                else -> false to if (refreshing) restingRefresh else 0f
             }
         }
             .collectLatest { (following, px) ->
@@ -265,6 +279,9 @@ private val PullRefreshingShift = 16.dp
 
 /** The rubber band's reach: the give the rows approach, never reach, however far the pull. */
 private val PullStretchReach = 120.dp
+
+/** How far past the refreshing rest a cancel pull may stretch the rows. */
+private val PullCancelReach = 56.dp
 
 /** How quickly the band stiffens: at the release threshold the rows have given ~45% of the reach. */
 private const val PULL_STRETCH_RATE = 0.6f

@@ -380,6 +380,20 @@ fun InterfaceScreen(
                     )
                 },
             )
+            // The ping sweep's own handrail: the bar under the server list with its
+            // progress and its cancel. The pull-cancel gesture stays either way — this
+            // only hides the visible one.
+            SettingsGroup(
+                {
+                    ToggleRow(
+                        title = stringResource(R.string.settings_ping_cancel_pill),
+                        supporting = stringResource(R.string.settings_ping_cancel_pill_hint),
+                        icon = R.drawable.ic_close,
+                        checked = settings.pingCancelPill,
+                        onChange = { checked -> onChange { it.copy(pingCancelPill = checked) } },
+                    )
+                },
+            )
             // The addresses' own curtain, the block of its own: an eye struck through
             // while the curtain stands, the plain eye while it doesn't.
             SettingsGroup(
@@ -503,19 +517,25 @@ private fun <T> IconChoiceRow(
     onSelect: (T) -> Unit,
     showSelectedLabel: Boolean = false,
 ) {
-    // Same content padding as the accent row below: one unified 16dp from the group edge
-    // to the controls in both rows, and 12dp between the buttons.
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
+    // The row's own content padding: one unified 16dp from the group edge to the
+    // controls in both rows, and 12dp between the buttons.
+    val buttons = 48.dp * options.size + 12.dp * (options.size - 1)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val titleStyle = MaterialTheme.typography.bodyLarge
+        val titleWidth = remember(title, titleStyle, density) {
+            with(density) { measurer.measure(title, titleStyle).size.width.toDp() }
+        }
+        // One line only while the title really fits beside the buttons: the title takes
+        // whatever the buttons leave, and a squeezed column broke "Стиль флагов" in two
+        // when it could not — the word-boundary break never fires inside a single word,
+        // so the title goes above the buttons whole instead.
+        val inline = 16.dp * 2 + titleWidth + 16.dp + buttons <= maxWidth
+        val titleBlock: @Composable () -> Unit = {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
+                style = titleStyle,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             if (showSelectedLabel) {
@@ -528,18 +548,40 @@ private fun <T> IconChoiceRow(
                 }
             }
         }
-        Row(
-            modifier = Modifier.padding(start = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            options.forEach { option ->
-                SquareIconButton(
-                    label = stringResource(option.label),
-                    selected = option.value == selected,
-                    onClick = { onSelect(option.value) },
-                    onLongClick = option.onLongClick,
-                    content = option.content,
-                )
+        val buttonRow: @Composable () -> Unit = {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                options.forEach { option ->
+                    SquareIconButton(
+                        label = stringResource(option.label),
+                        selected = option.value == selected,
+                        onClick = { onSelect(option.value) },
+                        onLongClick = option.onLongClick,
+                        content = option.content,
+                    )
+                }
+            }
+        }
+        if (inline) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) { titleBlock() }
+                Box(Modifier.padding(start = 16.dp)) { buttonRow() }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+            ) {
+                titleBlock()
+                // Under the title the buttons keep the card's left edge, the same line
+                // every setting starts on — not floating off to the right.
+                Box(Modifier.padding(top = 12.dp)) { buttonRow() }
             }
         }
     }

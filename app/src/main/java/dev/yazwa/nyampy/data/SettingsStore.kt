@@ -111,6 +111,12 @@ data class UiSettings(
      * reading them the same; only the eyes are kept out.
      */
     val maskAddresses: Boolean = false,
+    /**
+     * Whether the server list shows the cancel bar under its rows while a ping sweep runs:
+     * the sweep's progress and the one action it has — the end. Off hides the bar only; the
+     * pull-cancel gesture keeps working either way.
+     */
+    val pingCancelPill: Boolean = true,
 
     /**
      * Whether the notifications permission was asked for already: the ask rides the
@@ -308,6 +314,7 @@ object SettingsStore {
             grayscaleOffline = prefs.getBoolean(KEY_GRAYSCALE_OFFLINE, false),
             hapticFeedback = prefs.getBoolean(KEY_HAPTIC, true),
             maskAddresses = prefs.getBoolean(KEY_MASK_ADDRESSES, false),
+            pingCancelPill = prefs.getBoolean(KEY_PING_CANCEL_PILL, true),
             notificationsPermissionAsked = prefs.getBoolean(KEY_NOTIFICATIONS_ASKED, false),
             happSpoof = prefs.getBoolean(KEY_HAPP_SPOOF, true),
             incySpoof = prefs.getBoolean("incy_spoof", false),
@@ -390,6 +397,7 @@ object SettingsStore {
             .putBoolean(KEY_GRAYSCALE_OFFLINE, settings.grayscaleOffline)
             .putBoolean(KEY_HAPTIC, settings.hapticFeedback)
             .putBoolean(KEY_MASK_ADDRESSES, settings.maskAddresses)
+            .putBoolean(KEY_PING_CANCEL_PILL, settings.pingCancelPill)
             .putBoolean(KEY_NOTIFICATIONS_ASKED, settings.notificationsPermissionAsked)
             .putBoolean(KEY_HAPP_SPOOF, settings.happSpoof)
             .putBoolean("incy_spoof", settings.incySpoof)
@@ -453,6 +461,7 @@ object SettingsStore {
     private const val KEY_GRAYSCALE_OFFLINE = "grayscale_offline"
     private const val KEY_HAPTIC = "haptic_feedback"
     private const val KEY_MASK_ADDRESSES = "mask_addresses"
+    private const val KEY_PING_CANCEL_PILL = "ping_cancel_pill"
     private const val KEY_NOTIFICATIONS_ASKED = "notifications_permission_asked"
 
     // The Happ fingerprint keys, all one global block.

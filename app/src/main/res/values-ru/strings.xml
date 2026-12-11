@@ -40,6 +40,9 @@
     <string name="servers_balancer_least_ping">минимальный пинг</string>
     <string name="servers_balancer_least_load">минимальная нагрузка</string>
     <string name="servers_ping_ms">%1$d мс</string>
+    <string name="servers_ping_progress">Пинг %1$d/%2$d</string>
+    <string name="servers_ping_running">Пинг…</string>
+    <string name="servers_ping_cancel">Отменить</string>
     <string name="servers_offline">нет пинга</string>
     <string name="servers_empty_title">Нет серверов</string>
     <string name="servers_empty_hint">Потяните вниз, чтобы замерить пинг, или обновите подписку.</string>
@@ -140,6 +143,8 @@
     <string name="settings_legacy_animations_hint">Переходы как в 1.0.25: лента едет через все экраны</string>
     <string name="settings_haptic_feedback">Виброотклик</string>
     <string name="settings_haptic_feedback_hint">Лёгкий отклик на нажатия</string>
+    <string name="settings_ping_cancel_pill">Плашка отмены пинга</string>
+    <string name="settings_ping_cancel_pill_hint">\u00abОтменить\u00bb внизу списка, пока идёт замер</string>
     <string name="settings_mask_addresses">Скрывать адреса</string>
     <string name="settings_mask_addresses_hint">IP-адреса и домены не показываются в списках</string>
     <string name="settings_fonts">Шрифты</string>
@@ -173,7 +178,7 @@
     <string name="region_br">Бразилию</string>
     <string name="settings_test_url">Ссылка для замера пинга</string>
     <string name="settings_test_url_hint">Загружается через каждый сервер, чтобы замерить настоящий пинг</string>
-    <string name="per_app_title">Прокси по приложениям</string>
+    <string name="per_app_title">Исключить из прокси</string>
     <string name="per_app_hint">Не проксировать выбранные приложения</string>
     <plurals name="per_app_count">
         <item quantity="one">Не проксировать %1$d приложение</item>

@@ -545,6 +545,7 @@ fun MainShell(viewModel: MainViewModel) {
                     },
                     onRefreshPing = viewModel::refreshPing,
                     onPingServers = viewModel::pingServers,
+                    onCancelPing = viewModel::cancelPing,
                     onPingServer = viewModel::pingServer,
                     onUpdateSubscription = viewModel::updateSelectedSubscription,
                     onSelectSubscription = viewModel::selectSubscription,
@@ -555,9 +556,9 @@ fun MainShell(viewModel: MainViewModel) {
                     },
                     // The generator registers its own network calls, so the local
                     // network permission is asked the same way a manual add is.
-                    onGenerateWarp = { fresh, done ->
+                    onGenerateWarp = { done ->
                         activity?.withLocalNetworkPermission {
-                            viewModel.generateWarp(fresh = fresh, onDone = done)
+                            viewModel.generateWarp(onDone = done)
                         }
                     },
                     onDeleteSubscription = viewModel::deleteSubscription,
@@ -623,6 +624,7 @@ fun MainShell(viewModel: MainViewModel) {
                     },
                     onRefreshPing = viewModel::refreshPing,
                     onPingServers = viewModel::pingServers,
+                    onCancelPing = viewModel::cancelPing,
                     onPingServer = viewModel::pingServer,
                     onUpdateSubscription = viewModel::updateSelectedSubscription,
                     onSelectSubscription = viewModel::selectSubscription,
@@ -633,9 +635,9 @@ fun MainShell(viewModel: MainViewModel) {
                     },
                     // The generator registers its own network calls, so the local
                     // network permission is asked the same way a manual add is.
-                    onGenerateWarp = { fresh, done ->
+                    onGenerateWarp = { done ->
                         activity?.withLocalNetworkPermission {
-                            viewModel.generateWarp(fresh = fresh, onDone = done)
+                            viewModel.generateWarp(onDone = done)
                         }
                     },
                     onDeleteSubscription = viewModel::deleteSubscription,
@@ -843,11 +845,12 @@ private fun ShellDestinationPage(
     onCheckForUpdate: () -> Unit,
     onRefreshPing: (showPending: Boolean) -> Unit,
     onPingServers: () -> Unit,
+    onCancelPing: () -> Unit,
     onPingServer: (String) -> Unit,
     onUpdateSubscription: () -> Unit,
     onSelectSubscription: (String) -> Unit,
     onAddSubscription: (url: String, name: String?, onDone: (String?) -> Unit) -> Unit,
-    onGenerateWarp: (fresh: Boolean, onDone: (String?) -> Unit) -> Unit,
+    onGenerateWarp: (onDone: (String?) -> Unit) -> Unit,
     onDeleteSubscription: (String) -> Unit,
     onDeleteManualProfile: (String) -> Unit,
     onTogglePinned: (String, Boolean) -> Unit,
@@ -902,6 +905,7 @@ private fun ShellDestinationPage(
                     tunnelUp = tunnelStatus.state == TunnelState.UP,
                     onUpdate = onUpdateSubscription,
                     onPing = onPingServers,
+                    onCancelPing = onCancelPing,
                     onPingServer = onPingServer,
                     onSelectSubscription = onSelectSubscription,
                     onAddSubscription = onAddSubscription,
@@ -993,11 +997,12 @@ private fun TwoPaneShell(
     onSelectPage: (Int) -> Unit,
     onRefreshPing: (showPending: Boolean) -> Unit,
     onPingServers: () -> Unit,
+    onCancelPing: () -> Unit,
     onPingServer: (String) -> Unit,
     onUpdateSubscription: () -> Unit,
     onSelectSubscription: (String) -> Unit,
     onAddSubscription: (url: String, name: String?, onDone: (String?) -> Unit) -> Unit,
-    onGenerateWarp: (fresh: Boolean, onDone: (String?) -> Unit) -> Unit,
+    onGenerateWarp: (onDone: (String?) -> Unit) -> Unit,
     onDeleteSubscription: (String) -> Unit,
     onDeleteManualProfile: (String) -> Unit,
     onTogglePinned: (String, Boolean) -> Unit,
@@ -1087,6 +1092,7 @@ private fun TwoPaneShell(
                     onSelectPage = onSelectPage,
                     onRefreshPing = onRefreshPing,
                     onPingServers = onPingServers,
+                    onCancelPing = onCancelPing,
                     onPingServer = onPingServer,
                     onUpdateSubscription = onUpdateSubscription,
                     onSelectSubscription = onSelectSubscription,
@@ -1171,11 +1177,12 @@ private fun MainPagerStrip(
     onSelectPage: (Int) -> Unit,
     onRefreshPing: (showPending: Boolean) -> Unit,
     onPingServers: () -> Unit,
+    onCancelPing: () -> Unit,
     onPingServer: (String) -> Unit,
     onUpdateSubscription: () -> Unit,
     onSelectSubscription: (String) -> Unit,
     onAddSubscription: (url: String, name: String?, onDone: (String?) -> Unit) -> Unit,
-    onGenerateWarp: (fresh: Boolean, onDone: (String?) -> Unit) -> Unit,
+    onGenerateWarp: (onDone: (String?) -> Unit) -> Unit,
     onDeleteSubscription: (String) -> Unit,
     onDeleteManualProfile: (String) -> Unit,
     onTogglePinned: (String, Boolean) -> Unit,
@@ -1380,6 +1387,7 @@ private fun MainPagerStrip(
                     onCheckForUpdate = onCheckForUpdate,
                     onRefreshPing = onRefreshPing,
                     onPingServers = onPingServers,
+                    onCancelPing = onCancelPing,
                     onPingServer = onPingServer,
                     onUpdateSubscription = onUpdateSubscription,
                     onSelectSubscription = onSelectSubscription,

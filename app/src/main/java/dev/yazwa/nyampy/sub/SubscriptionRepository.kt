@@ -270,25 +270,24 @@ class SubscriptionRepository(
     }
 
     /**
-     * Registers the WARP device pool (the first time, or again when [fresh] is asked) and
-     * stores the group's rows. Each row is bound to one device round-robin: Cloudflare keys
-     * a session by the client's key, so independent devices may be probed at once without
-     * stealing each other's handshake. The file outlives the rows, so a regeneration keeps
-     * the same devices and their pings; only "fresh" mints new ones. Returns how many
-     * servers the group holds.
+     * Registers a fresh WARP device pool and stores the group's rows. Every call mints new
+     * devices: a config that stopped answering was a banned endpoint, and rebuilding the
+     * rows on the stored account could only reproduce the same ban. Each row is bound to
+     * one device round-robin: Cloudflare keys a session by the client's key, so
+     * independent devices may be probed at once without stealing each other's handshake.
+     * Returns how many servers the group holds.
      */
-    suspend fun generateWarp(fresh: Boolean = false): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun generateWarp(): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val store = WarpAccountStore(context)
-            // Fresh registrations replace the stored devices only once every new one has
-            // actually been minted: clearing first would leave the group with no account
-            // at all if the API happened to be down.
-            val existing = if (fresh) emptyList() else store.loadAll().distinctBy { it.privateKey }
-            val accounts = existing.toMutableList()
+            // The stored devices are replaced only once every new one has actually been
+            // minted: clearing first would leave the group with no account at all if the
+            // API happened to be down.
+            val accounts = mutableListOf<WarpAccount>()
             while (accounts.size < WARP_ACCOUNT_POOL_SIZE) {
                 accounts += WarpClient.register().getOrThrow()
             }
-            if (accounts != existing) store.saveAll(accounts)
+            store.saveAll(accounts)
             val drafts = WarpGenerator.build(accounts)
             db.withTransaction {
                 // Profiles carry a foreign key to the subscriptions table, so the group

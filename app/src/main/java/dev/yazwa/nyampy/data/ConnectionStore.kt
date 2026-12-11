@@ -136,13 +136,27 @@ object ConnectionStore {
             serversSort = prefs.getString(KEY_SERVERS_SORT, null)
                 ?.let { stored -> ServersSort.entries.firstOrNull { it.name == stored } }
                 ?: ServersSort.DEFAULT,
-            delayTestUrl = prefs.getString(KEY_TEST_URL, null)?.takeIf { it.isNotBlank() }
-                ?: ClashConfig.DEFAULT_TEST_URL,
+            delayTestUrl = readTestUrl(prefs),
             bypassedApps = prefs.getStringSet(KEY_BYPASS_APPS, null)?.toSet() ?: emptySet(),
             perAppEnabled = prefs.getBoolean(KEY_PER_APP, true),
             autoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, false),
             bypassLan = prefs.getBoolean(KEY_BYPASS_LAN, true),
         )
+    }
+
+    /**
+     * The probe URL, moved off the old HTTPS default once: probing plain HTTP on :80
+     * skips a TLS handshake per node per sweep. A URL the user picked survives.
+     */
+    private fun readTestUrl(prefs: android.content.SharedPreferences): String {
+        val stored = prefs.getString(KEY_TEST_URL, null)?.takeIf { it.isNotBlank() }
+        val migrated = prefs.getBoolean(KEY_TEST_URL_HTTP_MIGRATED, false)
+        if (!migrated) prefs.edit().putBoolean(KEY_TEST_URL_HTTP_MIGRATED, true).apply()
+        return when {
+            stored == null -> ClashConfig.DEFAULT_TEST_URL
+            !migrated && stored == ClashConfig.LEGACY_TEST_URL -> ClashConfig.DEFAULT_TEST_URL
+            else -> stored
+        }
     }
 
     private fun write(context: Context, settings: ConnectionSettings) {
@@ -173,6 +187,7 @@ object ConnectionStore {
     private const val KEY_ROUTING = "routing_mode"
     private const val KEY_SERVERS_SORT = "servers_sort"
     private const val KEY_TEST_URL = "delay_test_url"
+    private const val KEY_TEST_URL_HTTP_MIGRATED = "delay_test_url_http_migrated"
     private const val KEY_BYPASS_APPS = "bypassed_apps"
     private const val KEY_PER_APP = "per_app_enabled"
     private const val KEY_AUTO_RECONNECT = "auto_reconnect"

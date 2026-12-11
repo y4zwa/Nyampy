@@ -123,7 +123,7 @@ private val BarVerticalPadding = 12.dp
 private val ItemHeight = 48.dp
 
 /** The frost's blur reach at full intensity — deep enough to soften the rows passing under. */
-private val NavFrostBlur = 24.dp
+internal val NavFrostBlur = 24.dp
 
 /**
  * The alpha the bar's surface paint currently wears, provided by [BarSurface] for the pills

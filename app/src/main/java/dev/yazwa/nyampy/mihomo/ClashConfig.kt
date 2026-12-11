@@ -42,7 +42,16 @@ object ClashConfig {
     const val DIRECT_TAG = "DIRECT"
     const val REJECT_TAG = "REJECT"
 
-    const val DEFAULT_TEST_URL = "https://www.gstatic.com/generate_204"
+    /**
+     * The probe target: plain HTTP on :80. The number mihomo reports is the unified
+     * delay — one round trip — so the scheme does not change what the list shows; it
+     * only skips the TLS handshake every probe would otherwise pay before its first
+     * request. Vision measures the same way.
+     */
+    const val DEFAULT_TEST_URL = "http://www.gstatic.com/generate_204"
+
+    /** The old HTTPS default, migrated off once (see ConnectionStore). */
+    const val LEGACY_TEST_URL = "https://www.gstatic.com/generate_204"
 
     /**
      * The TUN the VpnService establishes: 172.19.0.1/30, IPv4 only — the service builds
